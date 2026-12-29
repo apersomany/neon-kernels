@@ -192,12 +192,14 @@ def test_comfyui_patcher_guards_dynamic_lowvram_embedder_and_guard_filter(monkey
     ]
     assert comfyui_module._skip_volatile_transformer_options_guards(entries) == [False, False, True, True]
 
-    # 2. Quantized model with BF16 text_embedder.blocks must NOT downgrade ModelPatcherDynamic
+    # 2. Quantized model with BF16 text_embedder/llm_adapter blocks must NOT downgrade ModelPatcherDynamic
     class QuantizedWithTextEmbedder(nn.Module):
         def __init__(self):
             super().__init__()
             self.text_embedder = nn.Module()
             self.text_embedder.blocks = nn.ModuleList([TinyTransformerBlock(256)])
+            self.llm_adapter = nn.Module()
+            self.llm_adapter.blocks = nn.ModuleList([TinyTransformerBlock(256)])
             quantized_block = nn.Module()
             quantized_block.proj = FakeMixedPrecisionLinear(256, 256, quantized=True)
             self.layers = nn.ModuleList([quantized_block])

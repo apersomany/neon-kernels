@@ -77,6 +77,7 @@ _SENSITIVE_QUANTIZED_PATTERNS = (
     "*embed*",
     "*merger*",
     "*projector*",
+    "*adapter*",
     "proj_out",
     "proj_in",
     "norm_out",
@@ -915,7 +916,7 @@ def _iter_transformer_block_entries(
     """Recursively discover transformer blocks in ModuleList and ModuleDict containers."""
     for name, child in root.named_children():
         path = f"{prefix}.{name}" if prefix else name
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in ("*embed*", "*merger*", "*projector*")):
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in ("*embed*", "*merger*", "*projector*", "*adapter*")):
             continue
         if name in _TRANSFORMER_BLOCK_CONTAINERS:
             if isinstance(child, nn.ModuleList):

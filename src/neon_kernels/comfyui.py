@@ -621,8 +621,8 @@ def _attach_compiled_blocks(target: nn.Module, compiled_cache: dict[int, Callabl
     for block in _iter_compilable_blocks(target):
         cached = compiled_cache.get(id(block))
         if cached is None:
-            # In-place Module.compile() keeps parameter paths intact for ComfyUI LoRAs
-            block.compile(options={"guard_filter_fn": _skip_volatile_transformer_options_guards})
+            # In-place Module.compile(dynamic=True) keeps parameter paths intact for LoRAs and avoids prompt/resolution recompiles
+            block.compile(dynamic=True, options={"guard_filter_fn": _skip_volatile_transformer_options_guards})
             compiled_cache[id(block)] = block._compiled_call_impl  # type: ignore[assignment]
         else:
             block._compiled_call_impl = cached  # type: ignore[assignment]
