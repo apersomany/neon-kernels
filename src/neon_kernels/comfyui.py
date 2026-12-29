@@ -289,12 +289,37 @@ class _ComfyPatchedNeonLinear(NeonLinear):
     def requires_external_cast(self, device: torch.device) -> bool:
         return _module_needs_comfy_cast(self, device)
 
+    def release_cache(self) -> None:
+        if isinstance(self._cache.key, tuple) and self._cache.key[:1] == ("vbar_inplace",):
+            if hasattr(self, "_v_signature"):
+                self._v_signature = None
+        super().release_cache()
+
+    def _has_valid_vbar_inplace_cache(self) -> bool:
+        key = self._cache.key
+        if not (isinstance(key, tuple) and len(key) == 5 and key[0] == "vbar_inplace"):
+            return False
+        if getattr(self, "weight_function", None) or getattr(self, "bias_function", None):
+            return False
+        weight = getattr(self, "_v_weight", None)
+        signature = getattr(self, "_v_signature", None)
+        if weight is None or signature is None:
+            return False
+        hook_ids = (
+            id(getattr(self, "weight_lowvram_function", None)),
+            id(getattr(self, "bias_lowvram_function", None)),
+        )
+        expected_key = ("vbar_inplace", weight.data_ptr(), str(weight.device), *hook_ids)
+        return key == expected_key and _vbar_signatures_match(signature, self._cache.signature)
+
     def refresh_packed(self, device: torch.device | None = None) -> None:
         weight = self.weight
         if weight is None:
             return
         target_device = weight.device if device is None else device
         if _module_needs_comfy_cast(self, target_device):
+            if self._has_valid_vbar_inplace_cache():
+                return
             self.release_cache()
             return
         if self.has_resident_packed(target_device):
@@ -875,10 +900,12 @@ def patch_comfyui_model(
                     else:
                         module.refresh_packed(device_to)
 
-            def on_detach_release(patcher, *args):
+            def on_detach_release(patcher, unpatch_all=True, *args):
                 clear_input_cache()
-                for module in _collect_patched_neon_linears(patcher, tracked_linears):
-                    module.release_cache()
+                # load_models_gpu() calls detach(unpatch_all=False) on already-loaded models before reusing them
+                if unpatch_all:
+                    for module in _collect_patched_neon_linears(patcher, tracked_linears):
+                        module.release_cache()
                 if has_compilable_blocks:
                     _detach_compiled_blocks(getattr(patcher.model, "diffusion_model", patcher.model), compiled_cache)
 

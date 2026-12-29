@@ -533,7 +533,7 @@ class NeonLinear(nn.Linear):
 
     def _apply(self, fn, recurse: bool = True):
         if self.weight is not None:
-            self._cache.clear()
+            self.release_cache()
         elif self._cache.weight_tiled is not None:
             # For drop_weight=True, only propagate device moves and never cast quantized weight/scale dtypes
             probe = torch.empty((), device=self._cache.weight_tiled.device, dtype=torch.bfloat16)

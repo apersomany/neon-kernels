@@ -541,13 +541,17 @@ def test_comfyui_lora_bypass_removal_and_dynamic_vram():
             run_loaded(base_neon_after_live_lora), base_out, minimum_cosine=0.9995, label="std_live_lora_bypass_to_neon"
         )
 
-        # UNET -> Neon -> LoRA -> bypass LoRA -> re-enable LoRA -> bypass Neon
+        # UNET -> Neon -> LoRA -> repeat same model (detach(unpatch_all=False)) -> bypass LoRA -> re-enable -> bypass Neon
         neon_first = nk.patch_comfyui_model(
             base_patcher, attention="none", linear_mode="int8", hadamard=True, compile_blocks=True
         )
         neon_then_lora = neon_first.clone()
         neon_then_lora.add_patches(lora_patches, strength_patch=1.0)
         assert_close_output(run_loaded(neon_then_lora), lora_out, minimum_cosine=0.995, label="std_neon_then_lora")
+        q_proj_after_run1 = standard_wrapper.diffusion_model.blocks[0].q_proj
+        assert q_proj_after_run1.has_resident_packed(device)
+        assert_close_output(run_loaded(neon_then_lora), lora_out, minimum_cosine=0.995, label="std_neon_then_lora_run2")
+        assert standard_wrapper.diffusion_model.blocks[0].q_proj.has_resident_packed(device)
         assert_close_output(run_loaded(neon_first), base_out, minimum_cosine=0.995, label="std_neon_then_lora_bypass")
         assert_close_output(run_loaded(neon_then_lora), lora_out, minimum_cosine=0.995, label="std_neon_then_lora_reenable")
         assert_close_output(run_loaded(lora_patcher), lora_out, minimum_cosine=0.9999, label="std_neon_then_lora_bypass_neon")
@@ -594,6 +598,9 @@ def test_comfyui_lora_bypass_removal_and_dynamic_vram():
                 dyn_q_proj = dynamic_wrapper.diffusion_model.blocks[0].q_proj
                 assert isinstance(dyn_q_proj._cache.key, tuple) and dyn_q_proj._cache.key[0] == "vbar_inplace"
                 assert dyn_q_proj._cache.weight_tiled.data_ptr() == dyn_q_proj._v_weight.data_ptr()
+                # Second consecutive run keeps VBAR in-place cache without double-packing
+                assert_close_output(run_loaded(dynamic_lora_neon), lora_out, minimum_cosine=0.995, label="dyn_lora_neon_run2")
+                assert isinstance(dyn_q_proj._cache.key, tuple) and dyn_q_proj._cache.key[0] == "vbar_inplace"
                 vbar = dynamic_base._vbar_get(create=False)
                 assert vbar is not None
                 offset_after_int8 = vbar.offset
