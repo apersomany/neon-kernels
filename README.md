@@ -22,10 +22,10 @@ Restart ComfyUI and place **Patch Model (Neon RDNA 4)** (`NeonPatchModel`) betwe
 
 | Widget | Default | Guidance |
 | --- | --- | --- |
-| `attention` | `auto` | `auto` picks FlashAttention-2 for short sequences (`Skv < 1536` or `Sq < 64`) and SageAttention-2 for long sequences. Use `flash2` for exact BF16 attention, `sage2` to force INT8/FP8 attention, or `none` to leave attention untouched. |
-| `linear_mode` | `int8` | `int8` with `hadamard=True` is the fastest mode and stays near-lossless (`cos > 0.999`). Use `bf16` for exact BF16 weights, or `none` for attention-only patching. Standalone `fp8` currently uses an unfused dynamic quantization path and is slower than `bf16` and `int8`. |
-| `hadamard` | `True` | Applies wave-local `H_64` Hadamard rotation before INT8 quantization to suppress outlier channels. Keep enabled with `int8`. |
-| `compile_blocks` | `True` | `True` compiles transformer blocks (`torch.compile` + fused norm/quantize/epilogue passes) and compacts packed weights into resident VRAM (one-time warmup of a few seconds on first shape). Set `False` to stay on ComfyUI Dynamic VRAM with instant startup or when running models that exceed VRAM. |
+| `attention` | `auto` | Picks `flash2` for short sequences (`Skv < 1536` or `Sq < 64`) and `sage2` for long ones. Use `flash2` for exact BF16, `sage2` to force INT8/FP8, or `none` to skip. |
+| `linear_mode` | `int8` | `int8` + `hadamard` is fastest (`cos > 0.999`). Use `bf16` for exact weights or `none` for attention only. Standalone `fp8` is currently unfused and slower. |
+| `hadamard` | `True` | Wave-local `H_64` rotation before INT8 quantization to suppress outliers. Keep on with `int8`. |
+| `compile_blocks` | `True` | `True` compiles blocks and compacts packed weights into resident VRAM (few-second warmup on first shape). Set `False` for Dynamic VRAM or instant startup. |
 
 Pre-quantized checkpoints (FP8, GGUF, `comfy_kitchen` INT8) are detected automatically: linear patching skips their quantized layers while Neon attention still accelerates them.
 
@@ -86,14 +86,17 @@ Measured on an **AMD Radeon RX 9060 XT 16 GB (`gfx1200`)** with PyTorch `2.15.0+
 
 ### End-to-End DiT Step Time in ComfyUI (`1024 × 1024`)
 
-Measured through ComfyUI's real `ModelPatcher` / `ModelPatcherDynamic` and `load_models_gpu` with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled for the AOTriton baseline.
+Measured through ComfyUI's `ModelPatcher` / `ModelPatcherDynamic` and `load_models_gpu` (`TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` for AOTriton). Lower ms / higher `it/s` is better.
 
-| Model (1024×1024) | AOTriton Flash + BF16 | ComfyUI `--use-ck-attention` (BF16) | `comfy_kitchen` INT8 `convrot` + `ck-attn` | Neon Dynamic VRAM (`int8+had`, eager) | Neon Resident + Compile (`bf16`) | Neon Resident + Compile (`int8+had`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Anima 2B** (`batch=1`, 4096 tok) | 523.8 ms (`1.91 it/s`) | 479.7 ms (`2.08 it/s`) | 363.0 ms (`2.75 it/s`) | 297.1 ms (`3.37 it/s`) | 322.7 ms (`3.10 it/s`) | **264.3 ms (`3.78 it/s`, 1.82× vs CK BF16)** |
-| **Anima 2B** (`batch=2` CFG) | 1060.2 ms (`0.94 it/s`) | 975.8 ms (`1.02 it/s`) | 747.5 ms (`1.34 it/s`) | 605.7 ms (`1.65 it/s`) | 656.6 ms (`1.52 it/s`) | **522.4 ms (`1.91 it/s`, 1.87× vs CK BF16)** |
-| **Z-Image-Turbo 6.15B** (`batch=1`) | 1259.8 ms (`0.79 it/s`) | 1158.2 ms (`0.86 it/s`) | 710.0 ms (`1.41 it/s`) | 629.0 ms (`1.59 it/s`) | 847.3 ms (`1.18 it/s`) | **555.7 ms (`1.80 it/s`, 2.08× vs CK BF16)** |
-| **MOSS-Image-Turbo 5.08B** (`batch=1`) | 1242.8 ms (`0.80 it/s`) | 1137.8 ms (`0.88 it/s`) | 642.2 ms (`1.56 it/s`) | 730.5 ms (`1.37 it/s`) | 806.5 ms (`1.24 it/s`) | **543.4 ms (`1.84 it/s`, 2.09× vs CK BF16)** |
+| Configuration | Anima 2B (`b=1`) | Anima 2B (`b=2` CFG) | Z-Image 6.15B | MOSS 5.08B |
+| --- | ---: | ---: | ---: | ---: |
+| AOTriton Flash + BF16 | 524 ms (1.91 it/s) | 1060 ms (0.94 it/s) | 1260 ms (0.79 it/s) | 1243 ms (0.80 it/s) |
+| ComfyUI `--use-ck-attention` (BF16) | 480 ms (2.08 it/s) | 976 ms (1.02 it/s) | 1158 ms (0.86 it/s) | 1138 ms (0.88 it/s) |
+| `comfy_kitchen` INT8 `convrot` | 363 ms (2.75 it/s) | 748 ms (1.34 it/s) | 710 ms (1.41 it/s) | 642 ms (1.56 it/s) |
+| Neon Dynamic (`int8+had`, eager) | 297 ms (3.37 it/s) | 606 ms (1.65 it/s) | 629 ms (1.59 it/s) | 731 ms (1.37 it/s) |
+| Neon Compiled (`bf16`) | 323 ms (3.10 it/s) | 657 ms (1.52 it/s) | 847 ms (1.18 it/s) | 807 ms (1.24 it/s) |
+| **Neon Compiled (`int8+had`)** | **264 ms (3.78 it/s)** | **522 ms (1.91 it/s)** | **556 ms (1.80 it/s)** | **543 ms (1.84 it/s)** |
+| *Speedup vs. CK BF16 / CK INT8* | *1.82× / 1.37×* | *1.87× / 1.43×* | *2.08× / 1.28×* | *2.09× / 1.18×* |
 
 With resident weight compaction (`compile_blocks=True`), `int8+had` stays above `0.999` cosine similarity vs. BF16, fits Z-Image-Turbo in `6.25 GB` VRAM and MOSS-Image-Turbo in `5.42 GB` VRAM, and adds ~1 ms on Anima with a 56-layer LoRA attached.
 
@@ -101,22 +104,22 @@ With resident weight compaction (`compile_blocks=True`), `int8+had` stays above 
 
 Measured with `python benchmarks/bench_rdna4.py` using cold rotating tensor pools (>128 MiB, exceeding the 32 MiB Infinity Cache) and live `hwmon` SCLK polling (`BF16 peak = 32.768 TF/GHz`, `INT8 peak = 65.536 TOP/s/GHz`).
 
-**GEMM (kernel-only throughput; inputs and weights pre-packed in `Tile128` outside the timed loop):**
+**GEMM** (kernel-only; inputs and weights pre-packed in `Tile128` outside the timed loop):
 
-| Shape (`M × N × K`) | PyTorch BF16 (`hipBLASLt`) | Neon BF16 (`Tile128`) | Neon INT8 (`Tile128`) |
+| Shape (`M×N×K`) | PyTorch BF16 (`hipBLASLt`) | Neon BF16 (`Tile128`) | Neon INT8 (`Tile128`) |
 | --- | ---: | ---: | ---: |
-| `4096 × 4096 × 4096` | `3.916 ms` (40.4% peak) | `2.519 ms` (**91.3% peak**, 1.55×) | `1.315 ms` (**79.1% peak**, 2.98×) |
-| `8192 × 2048 × 8192` | `10.542 ms` (27.1% peak) | `4.912 ms` (**93.8% peak**, 2.15×) | `2.713 ms` (**87.3% peak**, 3.89×) |
-| `4096 × 2048 × 2048` | `0.644 ms` (75.2% peak) | `0.580 ms` (**86.0% peak**, 1.11×) | `0.347 ms` (**75.7% peak**, 1.86×) |
-| `4096 × 3072 × 3072` | `1.422 ms` (88.1% peak) | `1.321 ms` (**90.6% peak**, 1.08×) | `0.746 ms` (**79.4% peak**, 1.91×) |
+| `4096×4096×4096` | 3.92 ms (40.4%) | **2.52 ms (91.3%, 1.55×)** | **1.32 ms (79.1%, 2.98×)** |
+| `8192×2048×8192` | 10.54 ms (27.1%) | **4.91 ms (93.8%, 2.15×)** | **2.71 ms (87.3%, 3.89×)** |
+| `4096×2048×2048` | 0.64 ms (75.2%) | **0.58 ms (86.0%, 1.11×)** | **0.35 ms (75.7%, 1.86×)** |
+| `4096×3072×3072` | 1.42 ms (88.1%) | **1.32 ms (90.6%, 1.08×)** | **0.75 ms (79.4%, 1.91×)** |
 
-**Attention (`B = 1, H = 16, S = 4096`, SageAttention-2 includes online Q/K quantization):**
+**Attention** (`B=1, H=16, S=4096`; PyTorch baseline is default math SDPA fallback; SageAttention-2 includes online Q/K quantization):
 
-| Variant | PyTorch SDPA (default math fallback) | Neon FlashAttention-2 | Neon SageAttention-2 |
+| Variant | PyTorch SDPA (math) | Neon FlashAttention-2 | Neon SageAttention-2 |
 | --- | ---: | ---: | ---: |
-| `D = 128`, non-causal | `42.722 ms` (3.22 TF) | `2.415 ms` (**56.90 TF**) | `1.905 ms` (**72.14 eff TF**) |
-| `D = 128`, causal | `53.496 ms` (1.28 TF) | `1.352 ms` (**50.82 TF**) | `1.273 ms` (**53.99 eff TF**) |
-| `D = 64`, non-causal | `34.172 ms` (2.01 TF) | `1.345 ms` (**51.10 TF**) | `1.156 ms` (**59.44 eff TF**) |
+| `D=128`, non-causal | 42.72 ms (3.2 TF) | **2.42 ms (56.9 TF)** | **1.91 ms (72.1 eff TF)** |
+| `D=128`, causal | 53.50 ms (1.3 TF) | **1.35 ms (50.8 TF)** | **1.27 ms (54.0 eff TF)** |
+| `D=64`, non-causal | 34.17 ms (2.0 TF) | **1.35 ms (51.1 TF)** | **1.16 ms (59.4 eff TF)** |
 
 ---
 
