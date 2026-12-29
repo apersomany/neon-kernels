@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neon-kernels"
+version = "0.1.0"
+description = "Direct RDNA 4 (gfx1200 / gfx1201) GEMM and SDPA kernels for PyTorch, ComfyUI, and Diffusers"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["torch>=2.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "numpy>=1.26"]
+
+[project.urls]
+Repository = "https://github.com/apersomany/neon-kernels"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "Neon Kernels (RDNA 4)"
+Icon = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: requires an AMD RDNA 4 GPU (gfx1200 or gfx1201)",
+    "llvm: requires ROCm clang and llvm-objcopy for bit-exact ISA verification",
+    "comfyui: requires a local ComfyUI checkout on sys.path",
+    "slow: torch.compile, HIPGraph, or multi-step integration tests",
+]
