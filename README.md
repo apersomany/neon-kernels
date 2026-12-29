@@ -8,6 +8,14 @@ Pure Python with no build step and no runtime compiler toolchain (`hipcc` and `c
 
 ---
 
+## Key Finding: RDNA 4 L0/L2 Cache Aliasing
+
+RDNA 4's L0 sets and L2 channels appear to use plain power-of-two modulo (bit-slice) indexing without hardware XOR hashing. On standard row-major layouts, this causes heavy set and channel aliasing on power-of-two `K` strides (`2048`, `4096`, `8192`, peaking at `16 KiB` row strides), and still degrades non-power-of-two transformer widths (`5120`, `6144`, `14336`) that share large power-of-two byte factors with the modulus.
+
+Repacking weights (and strided activations) into contiguous 128-row tiles eliminates stride-induced aliasing across all shapes, pushing GEMM into the `~88–94%` clock-normalized WMMA range and consistently squeezing out `10–20%+` more throughput than prior RDNA 4 kernels.
+
+---
+
 ## ComfyUI
 
 Clone into `ComfyUI/custom_nodes/` — no `pip install` needed:
@@ -135,7 +143,7 @@ Compared against AOTriton Flash SDPA and `comfy_kitchen` INT8 attention (non-cau
 
 ## How It Works and Limitations
 
-- **Anti-aliased tiled layout:** RDNA 4's L0 sets and L2 channels behave like plain power-of-two modulo (bit-slice) indexing without XOR hashing, causing severe aliasing on power-of-two `K` strides (`2048`, `4096`, `8192`, peaking at `16 KiB` row strides) as well as non-power-of-two transformer widths (`5120`, `6144`, `14336`) that share large power-of-two byte factors with the modulus. Packing weights (and strided activations) into contiguous 128-row tiles removes stride-induced aliasing across all shapes.
+- **Anti-aliased tiled layout:** Weights (and strided activations) are packed into contiguous 128-row tiles so global loads stay sequential instead of striding across aliased L0 sets and L2 channels.
 - **Direct Python to `.hsaco` codegen:** A Python RDNA 4 ISA builder emits `.hsaco` kernels with scheduled `v_wmma`, VOPD dual-issue, and LDS double-buffering, verified bit-for-bit against ROCm `clang`.
 - **Fused quantization and Inductor FX passes:** Online `H_64` Hadamard + INT8 quantization, MLP activation chaining (`INT8 -> act + H_64 + FP8 -> fc2`), and PyTorch Inductor FX rewrites fuse adjacent norms, adaLN modulations, gated activations, and residual/gate epilogues.
 - **Automatic fallbacks:** Linux + ROCm + RDNA 4 only (no Windows, RDNA 3, CDNA, or NVIDIA); inference only (`requires_grad=True` falls back); attention falls back on `attn_mask`, `dropout_p > 0`, `D > 128`, or non-`bfloat16`; quantized linear requires `in_features % 128 == 0`, `out_features % 2 == 0`, and `rows >= 64`.
