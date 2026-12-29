@@ -14,6 +14,8 @@ Direct silicon probing ([rdna-4-cache-indexing](https://github.com/apersomany/rd
 
 Repacking weights (and strided activations) into contiguous 128-row tiles eliminates stride-induced bank aliasing and intra-wave scatter across all shapes, pushing GEMM into the `~88–94%` clock-normalized WMMA range and consistently squeezing out `10–20%+` more throughput than prior RDNA 4 kernels.
 
+**Note for implementors:** Weights are static and only need to be repacked once at load time, but repacking activations in a standalone pass adds an extra memory round-trip that eats into the GEMM gain on narrow-bus RDNA 4 cards. To realize full end-to-end throughput, fuse activation repacking and layout transforms into adjacent pointwise ops between GEMM and SDPA (norms, gated activations, QK-norm/RoPE, quantization) or emit tiled output directly from the preceding kernel's epilogue; for lightly aliased BF16 shapes, keeping activations flat and tiling only weights is faster.
+
 ---
 
 ## ComfyUI
