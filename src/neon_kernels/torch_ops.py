@@ -46,9 +46,10 @@ def hadamard64_transform(x: torch.Tensor) -> torch.Tensor:
 def _should_pack_flat_a(m: int, n: int, k: int, element_bytes: int, device: torch.device) -> bool:
     """
     Analytic RDNA 4 stride-aliasing + roofline model (zero runtime probes).
-    RDNA 4 stride aliasing has period W = 16384 B (bits [13:7] = 128 buckets of 128 B).
-    Bucket diversity D(S) = 2^max(0, 14 - v2(S)) determines flat-A slowdown alpha(D);
-    packing A pays off iff alpha(D) * N > ridge = (element_bytes * F_eff) / BW_pack.
+    On gfx1200, GL2/MALL bank hashing covers addr[13:8] (16 banks, 256 B tags, period W = 16384 B;
+    see https://github.com/apersomany/rdna-4-cache-indexing).
+    Active L2 bank diversity D(S) = 2^max(0, 14 - v2(S)) (capped at 16) determines flat-A slowdown
+    alpha(D); packing A pays off iff alpha(D) * N > ridge = (element_bytes * F_eff) / BW_pack.
     """
     if m < 256:
         return False
