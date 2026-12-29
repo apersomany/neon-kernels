@@ -78,7 +78,7 @@ Use `attn_implementation="neon_bf16"` (not `"neon_flash2"`) on Transformers 5.x 
 
 ## Benchmarks
 
-Measured on an **AMD Radeon RX 9060 XT 16 GB (`gfx1200`)** with PyTorch `2.15.0+rocm10.2.0` on Linux and `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled for AOTriton baselines.
+Measured on an **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, power-limited to 120W)** with PyTorch `2.15.0+rocm10.2.0` on Linux and `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled for AOTriton baselines. Stock-TDP 9060 XT and 9070 / 9070 XT cards likely have additional headroom.
 
 ### End-to-End DiT in ComfyUI (`1024 × 1024`, `batch=1`)
 
@@ -111,7 +111,7 @@ With resident weight compaction (`compile_blocks=True`), `int8+had` stays above 
 
 ### Raw GEMM (Cold Rotating Pools > 128 MiB)
 
-`CK INT8 convrot` and `Neon INT8+Had` both include online activation rotation and quantization. Neon BF16 times pre-packed `Tile128` inputs; kernel-only Neon INT8 (pre-quantized) runs in `1.29 / 2.59 / 0.35 / 0.77 ms` across these four shapes.
+`CK INT8 convrot` and `Neon INT8+Had` both include online activation rotation and quantization. Neon BF16 times pre-packed tiled inputs; kernel-only Neon INT8 (pre-quantized) runs in `1.29 / 2.59 / 0.35 / 0.77 ms` across these four shapes.
 
 | Shape (`M×N×K`) | `hipBLASLt` BF16 | Neon BF16 | `CK` INT8 `convrot` | Neon INT8+Had |
 | --- | ---: | ---: | ---: | ---: |
@@ -135,7 +135,7 @@ Compared against AOTriton Flash SDPA and `comfy_kitchen` INT8 attention (non-cau
 
 ## How It Works and Limitations
 
-- **Anti-aliased `Tile128` layout:** Row-major matrices with power-of-two `K` strides (`2048`, `4096`, `8192`) alias heavily in RDNA 4's L0 and L2 caches. Packing weights (and strided activations) into contiguous 128-row tiles removes stride-induced cache-set collisions deterministically across all shapes.
+- **Anti-aliased tiled layout:** RDNA 4 stacks `128 B` L0 cache lines with `256 B` L2/channel interleaving, causing severe cache set and channel aliasing on power-of-two `K` strides (`2048`, `4096`, `8192`, peaking at `16 KiB` row strides) as well as non-power-of-two transformer widths (`5120`, `6144`, `14336`) that carry large power-of-two byte factors. Packing weights (and strided activations) into contiguous 128-row tiles removes stride-induced aliasing deterministically across all shapes.
 - **Direct Python to `.hsaco` codegen:** A Python RDNA 4 ISA builder emits `.hsaco` kernels with scheduled `v_wmma`, VOPD dual-issue, and LDS double-buffering, verified bit-for-bit against ROCm `clang`.
 - **Fused quantization and Inductor FX passes:** Online `H_64` Hadamard + INT8 quantization, MLP activation chaining (`INT8 -> act + H_64 + FP8 -> fc2`), and PyTorch Inductor FX rewrites fuse adjacent norms, adaLN modulations, gated activations, and residual/gate epilogues.
 - **Automatic fallbacks:** Linux + ROCm + RDNA 4 only (no Windows, RDNA 3, CDNA, or NVIDIA); inference only (`requires_grad=True` falls back); attention falls back on `attn_mask`, `dropout_p > 0`, `D > 128`, or non-`bfloat16`; quantized linear requires `in_features % 128 == 0`, `out_features % 2 == 0`, and `rows >= 64`.
