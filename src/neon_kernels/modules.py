@@ -934,7 +934,7 @@ def _iter_transformer_block_entries(
             yield from _iter_transformer_block_entries(child, prefix=path)
 
 
-def _collect_neon_patches(
+def _iter_neon_patches(
     model: nn.Module,
     *,
     linear_mode: Literal["bf16", "int8", "fp8"],
@@ -945,9 +945,12 @@ def _collect_neon_patches(
     exclude: Sequence[str] | None = None,
     linear_factory: Callable[..., NeonLinear] = NeonLinear.from_linear,
     prefix: str = "",
-) -> list[tuple[nn.Module, str, str, nn.Module]]:
-    patches: list[tuple[nn.Module, str, str, nn.Module]] = []
-    for name, child in list(model.named_children()):
+) -> Iterator[tuple[nn.Module, str, str, nn.Module]]:
+    # Iterate module names rather than (name, child) pairs so replaced nn.Linear weights free immediately under drop_weight=True
+    for name in list(model._modules.keys()):
+        child = model._modules.get(name)
+        if child is None:
+            continue
         path = f"{prefix}.{name}" if prefix else name
         if isinstance(child, (NeonLinear, NeonMLP)) or _is_sensitive_path(model, name, path, linear_mode):
             continue
@@ -966,24 +969,19 @@ def _collect_neon_patches(
                 and _path_allowed(f"{path}.0", include, exclude)
                 and _path_allowed(f"{path}.2", include, exclude)
             ):
-                patches.append(
-                    (
-                        model,
-                        name,
-                        path,
-                        _make_neon_mlp(
-                            first,
-                            last,
-                            activation,
-                            linear_mode,
-                            hadamard,
-                            drop_weight=drop_weight,
-                            linear_factory=linear_factory,
-                            fc1_name="0",
-                            fc2_name="2",
-                        ),
-                    )
+                replacement = _make_neon_mlp(
+                    first,
+                    last,
+                    activation,
+                    linear_mode,
+                    hadamard,
+                    drop_weight=drop_weight,
+                    linear_factory=linear_factory,
+                    fc1_name="0",
+                    fc2_name="2",
                 )
+                del child, first, middle, last
+                yield (model, name, path, replacement)
                 continue
 
         # 2. GPT2FeedForward-style {layer1, activation, layer2}
@@ -1002,24 +1000,19 @@ def _collect_neon_patches(
                 and _path_allowed(f"{path}.layer1", include, exclude)
                 and _path_allowed(f"{path}.layer2", include, exclude)
             ):
-                patches.append(
-                    (
-                        model,
-                        name,
-                        path,
-                        _make_neon_mlp(
-                            first,
-                            last,
-                            activation,
-                            linear_mode,
-                            hadamard,
-                            drop_weight=drop_weight,
-                            linear_factory=linear_factory,
-                            fc1_name="layer1",
-                            fc2_name="layer2",
-                        ),
-                    )
+                replacement = _make_neon_mlp(
+                    first,
+                    last,
+                    activation,
+                    linear_mode,
+                    hadamard,
+                    drop_weight=drop_weight,
+                    linear_factory=linear_factory,
+                    fc1_name="layer1",
+                    fc2_name="layer2",
                 )
+                del child, child_modules, first, middle, last
+                yield (model, name, path, replacement)
                 continue
 
         # 3. Diffusers FeedForward (`net = ModuleList([GELU(proj=Linear, approximate='tanh'), Dropout(0), Linear])`)
@@ -1049,40 +1042,63 @@ def _collect_neon_patches(
                 and _path_allowed(f"{path}.net.0.proj", include, exclude)
                 and _path_allowed(f"{path}.net.2", include, exclude)
             ):
-                patches.append(
-                    (
-                        model,
-                        name,
-                        path,
-                        _make_neon_mlp(
-                            proj_linear,
-                            last,
-                            "gelu",
-                            linear_mode,
-                            hadamard,
-                            drop_weight=drop_weight,
-                            linear_factory=linear_factory,
-                            layout="diffusers_feedforward",
-                            dropout=dropout_module,
-                        ),
-                    )
+                replacement = _make_neon_mlp(
+                    proj_linear,
+                    last,
+                    "gelu",
+                    linear_mode,
+                    hadamard,
+                    drop_weight=drop_weight,
+                    linear_factory=linear_factory,
+                    layout="diffusers_feedforward",
+                    dropout=dropout_module,
                 )
+                del child, child_modules, net, proj_activation, proj_linear, last
+                yield (model, name, path, replacement)
                 continue
 
+        del child_modules
         if _is_eligible_linear(child, minimum_dimension):
             if _path_allowed(path, include, exclude):
-                patches.append(
-                    (
-                        model,
-                        name,
-                        path,
-                        linear_factory(child, mode=linear_mode, hadamard=hadamard, drop_weight=drop_weight),
-                    )
-                )
+                replacement = linear_factory(child, mode=linear_mode, hadamard=hadamard, drop_weight=drop_weight)
+                del child
+                yield (model, name, path, replacement)
         else:
-            patches.extend(
-                _collect_neon_patches(
-                    child,
+            yield from _iter_neon_patches(
+                child,
+                linear_mode=linear_mode,
+                hadamard=hadamard,
+                minimum_dimension=minimum_dimension,
+                drop_weight=drop_weight,
+                include=include,
+                exclude=exclude,
+                linear_factory=linear_factory,
+                prefix=path,
+            )
+
+
+def _iter_target_neon_patches(
+    target: nn.Module,
+    *,
+    linear_mode: Literal["bf16", "int8", "fp8"],
+    hadamard: bool,
+    minimum_dimension: int,
+    drop_weight: bool = False,
+    include: Sequence[str] | None = None,
+    exclude: Sequence[str] | None = None,
+    linear_factory: Callable[..., NeonLinear] = NeonLinear.from_linear,
+) -> Iterator[tuple[nn.Module, str, str, nn.Module]]:
+    """
+    Yield linear/MLP patches for a model. For quantized modes (int8/fp8) on transformer models,
+    restrict quantization to discovered transformer blocks so sensitive input/text embedders,
+    timestep modulations, MoE routers, and final output heads stay in full precision.
+    """
+    if linear_mode in ("int8", "fp8"):
+        block_entries = list(_iter_transformer_block_entries(target))
+        if block_entries:
+            for block_prefix, block in block_entries:
+                yield from _iter_neon_patches(
+                    block,
                     linear_mode=linear_mode,
                     hadamard=hadamard,
                     minimum_dimension=minimum_dimension,
@@ -1090,10 +1106,19 @@ def _collect_neon_patches(
                     include=include,
                     exclude=exclude,
                     linear_factory=linear_factory,
-                    prefix=path,
+                    prefix=block_prefix,
                 )
-            )
-    return patches
+            return
+    yield from _iter_neon_patches(
+        target,
+        linear_mode=linear_mode,
+        hadamard=hadamard,
+        minimum_dimension=minimum_dimension,
+        drop_weight=drop_weight,
+        include=include,
+        exclude=exclude,
+        linear_factory=linear_factory,
+    )
 
 
 def _collect_target_neon_patches(
@@ -1107,39 +1132,17 @@ def _collect_target_neon_patches(
     exclude: Sequence[str] | None = None,
     linear_factory: Callable[..., NeonLinear] = NeonLinear.from_linear,
 ) -> list[tuple[nn.Module, str, str, nn.Module]]:
-    """
-    Collect linear/MLP patches for a model. For quantized modes (int8/fp8) on transformer models,
-    restrict quantization to discovered transformer blocks so sensitive input/text embedders,
-    timestep modulations, MoE routers, and final output heads stay in full precision.
-    """
-    if linear_mode in ("int8", "fp8"):
-        block_entries = list(_iter_transformer_block_entries(target))
-        if block_entries:
-            patches: list[tuple[nn.Module, str, str, nn.Module]] = []
-            for block_prefix, block in block_entries:
-                patches.extend(
-                    _collect_neon_patches(
-                        block,
-                        linear_mode=linear_mode,
-                        hadamard=hadamard,
-                        minimum_dimension=minimum_dimension,
-                        drop_weight=drop_weight,
-                        include=include,
-                        exclude=exclude,
-                        linear_factory=linear_factory,
-                        prefix=block_prefix,
-                    )
-                )
-            return patches
-    return _collect_neon_patches(
-        target,
-        linear_mode=linear_mode,
-        hadamard=hadamard,
-        minimum_dimension=minimum_dimension,
-        drop_weight=drop_weight,
-        include=include,
-        exclude=exclude,
-        linear_factory=linear_factory,
+    return list(
+        _iter_target_neon_patches(
+            target,
+            linear_mode=linear_mode,
+            hadamard=hadamard,
+            minimum_dimension=minimum_dimension,
+            drop_weight=drop_weight,
+            include=include,
+            exclude=exclude,
+            linear_factory=linear_factory,
+        )
     )
 
 
@@ -1157,7 +1160,7 @@ def patch_model(
     if linear_mode == "none":
         return model
     install_inductor_passes()
-    for parent, attribute_name, _, replacement in _collect_target_neon_patches(
+    for parent, attribute_name, _, replacement in _iter_target_neon_patches(
         model,
         linear_mode=linear_mode,
         hadamard=hadamard,
@@ -1167,6 +1170,8 @@ def patch_model(
         exclude=exclude,
     ):
         setattr(parent, attribute_name, replacement)
+    if drop_weight and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return model
 
 

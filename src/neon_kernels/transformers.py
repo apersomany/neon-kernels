@@ -71,13 +71,19 @@ def _make_transformers_attention(backend: Literal["auto", "flash2", "sage2"]):
 
 def register_transformers_attention() -> list[str]:
     """
-    Register 'neon', 'neon_flash2', and 'neon_sage2' into HuggingFace Transformers'
+    Register 'neon', 'neon_bf16', 'neon_flash2', and 'neon_sage2' into Transformers'
     `ALL_ATTENTION_FUNCTIONS` so models can load with `attn_implementation="neon"`.
+    Note: 'neon_bf16' avoids Transformers 5.x treating names containing 'flash' as external flash-attn hubs.
     """
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     registered: list[str] = []
-    for name, backend in (("neon", "auto"), ("neon_flash2", "flash2"), ("neon_sage2", "sage2")):
+    for name, backend in (
+        ("neon", "auto"),
+        ("neon_bf16", "flash2"),
+        ("neon_flash2", "flash2"),
+        ("neon_sage2", "sage2"),
+    ):
         ALL_ATTENTION_FUNCTIONS[name] = _make_transformers_attention(backend)
         registered.append(name)
     return registered

@@ -103,7 +103,7 @@ def test_register_transformers_attention_mock_paths(monkeypatch):
     monkeypatch.delitem(sys.modules, "transformers.integrations.sdpa_attention", raising=False)
 
     registered = nk.register_transformers_attention()
-    assert registered == ["neon", "neon_flash2", "neon_sage2"]
+    assert registered == ["neon", "neon_bf16", "neon_flash2", "neon_sage2"]
     fn = fake_registry["neon"]
 
     module = nn.Module()
